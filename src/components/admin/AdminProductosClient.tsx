@@ -75,6 +75,7 @@ export default function AdminProductosClient() {
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -192,6 +193,25 @@ export default function AdminProductosClient() {
       setError(e instanceof Error ? e.message : "Error al guardar");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const subirFoto = async (file: File | null) => {
+    if (!file) return;
+    setUploading(true);
+    setError(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/admin/products/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Error al subir");
+      setForm((f) => ({ ...f, imagen_url: data.url as string }));
+      setMsg("Foto subida correctamente");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error al subir foto");
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -316,8 +336,8 @@ export default function AdminProductosClient() {
       )}
 
       <div className="mt-6 p-4 bg-gray-900 border border-gray-800 rounded-xl text-xs text-gray-500">
-        <strong className="text-gray-400">Fotos:</strong> usa una URL de imagen (hosting propio, Supabase Storage o similar).
-        Subida directa con WebP llega en Ola 3. Los inactivos no aparecen en <code className="bg-gray-800 px-1 rounded">/reservar</code>.
+        <strong className="text-gray-400">Fotos:</strong> puedes subir desde el equipo (Supabase Storage) o pegar una URL.
+        Los inactivos no aparecen en <code className="bg-gray-800 px-1 rounded">/reservar</code>.
       </div>
 
       {modal && (
@@ -387,14 +407,36 @@ export default function AdminProductosClient() {
                 )}
               </div>
               <div>
-                <label className={labelCls}>URL de foto</label>
-                <input className={inputCls} value={form.imagen_url} onChange={(e) => setForm((f) => ({ ...f, imagen_url: e.target.value }))} placeholder="https://… (jpg/png/webp)" />
+                <label className={labelCls}>Foto (subir o URL)</label>
+                <div className="flex flex-col gap-2">
+                  <label className="flex items-center justify-center gap-2 cursor-pointer rounded-lg border border-dashed border-gray-600 bg-gray-800/50 px-3 py-3 text-sm text-gray-300 hover:border-emerald-600 hover:text-emerald-300">
+                    <span>{uploading ? "Subiendo…" : "📁 Elegir archivo del equipo"}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      disabled={uploading}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] ?? null;
+                        void subirFoto(f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                  <input
+                    className={inputCls}
+                    value={form.imagen_url}
+                    onChange={(e) => setForm((f) => ({ ...f, imagen_url: e.target.value }))}
+                    placeholder="o pega una URL https://…"
+                  />
+                </div>
                 {form.imagen_url ? (
                   <div className="mt-2 h-32 rounded-lg overflow-hidden bg-gray-800 border border-gray-700">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={form.imagen_url} alt="Vista previa" className="w-full h-full object-cover" />
                   </div>
                 ) : null}
+                <p className="mt-1 text-[11px] text-gray-500">JPEG/PNG/WebP · máx. 2,5 MB · Supabase Storage</p>
               </div>
               <div>
                 <label className={labelCls}>Socio / responsable</label>
