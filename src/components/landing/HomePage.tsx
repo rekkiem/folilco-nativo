@@ -286,8 +286,8 @@ export default function HomePage() {
             Km 12 Camino a Coñaripe · Región de Los Ríos · Chile
           </p>
           <div className="flex justify-center gap-6 text-sm text-cream-400 mb-6">
-            <a href="mailto:hola@folilco.com" className="hover:text-honey-400 transition-colors">hola@folilco.com</a>
-            <a href="https://wa.me/56912345678" className="hover:text-honey-400 transition-colors">WhatsApp</a>
+            <a href="mailto:contacto@netxia.cl" className="hover:text-honey-400 transition-colors">contacto@netxia.cl</a>
+            <a href="https://wa.me/56989024643" className="hover:text-honey-400 transition-colors">WhatsApp</a>
             <Link href="/admin" className="hover:text-honey-400 transition-colors">Admin</Link>
           </div>
           <p className="text-cream-600 text-xs">

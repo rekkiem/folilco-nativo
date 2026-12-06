@@ -48,7 +48,7 @@ export default async function GraciasPage({ searchParams }: Props) {
             Volver al inicio
           </Link>
           <a
-            href="https://wa.me/56912345678"
+            href="https://wa.me/56989024643"
             target="_blank"
             rel="noopener noreferrer"
             className="btn-honey"
