@@ -13,7 +13,7 @@ const FALLBACK_PRODUCTS = [
     tipo: "alojamiento",
     precio_clp: 85000,
     capacidad: 2,
-    imagen_url: "https://images.unsplash.com/photo-1482192505345-5852cc56a9b7?w=600&q=80",
+    imagen_url: "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&q=80",
     activo: true,
     duracion_noches: 1,
     duracion_horas: null,
