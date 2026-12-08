@@ -6,6 +6,7 @@ import { isSupabaseConfigured } from "@/lib/env";
 import { logger } from "@/lib/logger";
 
 export const runtime = "nodejs";
+export const maxDuration = 30;
 
 const BUCKET = "product-images";
 const MAX_BYTES = 2.5 * 1024 * 1024;
@@ -18,7 +19,7 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 function resolveMime(contentType: string | undefined, filename: string): string | null {
-  const raw = (contentType || "").toLowerCase().trim();
+  const raw = (contentType || "").toLowerCase().split(";")[0].trim();
   if (raw === "image/jpg" || raw === "image/jpeg") return "image/jpeg";
   if (raw === "image/png" || raw === "image/webp") return raw;
 
@@ -27,19 +28,28 @@ function resolveMime(contentType: string | undefined, filename: string): string 
   return MIME_BY_EXT[ext] ?? null;
 }
 
-async function ensureBucket(): Promise<
-  { ok: true } | { ok: false; status: number; error: string }
-> {
+function mimeFromMagic(buffer: Buffer): string | null {
+  if (buffer.length < 12) return null;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) return "image/jpeg";
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47)
+    return "image/png";
+  if (
+    buffer.toString("ascii", 0, 4) === "RIFF" &&
+    buffer.toString("ascii", 8, 12) === "WEBP"
+  )
+    return "image/webp";
+  return null;
+}
+
+async function ensureBucket(): Promise<{ ok: true } | { ok: false; error: string }> {
   const { data: buckets, error: listErr } = await supabaseAdmin.storage.listBuckets();
   if (listErr) {
     logger.error("[upload] listBuckets", listErr);
     return {
       ok: false,
-      status: 500,
-      error: "No se pudo acceder a Storage. Revisa SUPABASE_SERVICE_ROLE_KEY.",
+      error: `Storage inaccesible (${listErr.message}). Revisa SUPABASE_SERVICE_ROLE_KEY.`,
     };
   }
-
   if ((buckets ?? []).some((b) => b.name === BUCKET)) return { ok: true };
 
   const { error: createErr } = await supabaseAdmin.storage.createBucket(BUCKET, {
@@ -51,23 +61,44 @@ async function ensureBucket(): Promise<
     logger.error("[upload] createBucket", createErr);
     return {
       ok: false,
-      status: 500,
       error:
-        "Crea el bucket público 'product-images' en Supabase → Storage (Public) y vuelve a intentar.",
+        "Crea el bucket público 'product-images' en Supabase → Storage (Public = sí) y reintenta.",
     };
   }
   return { ok: true };
 }
 
+async function uploadBuffer(
+  buffer: Buffer,
+  mime: string
+): Promise<{ ok: true; url: string; path: string } | { ok: false; error: string }> {
+  const bucketOk = await ensureBucket();
+  if (!bucketOk.ok) return bucketOk;
+
+  const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+  const path = `catalog/${new Date().toISOString().slice(0, 10)}/${randomBytes(12).toString("hex")}.${ext}`;
+
+  const { error: upErr } = await supabaseAdmin.storage.from(BUCKET).upload(path, buffer, {
+    contentType: mime,
+    upsert: false,
+    cacheControl: "3600",
+  });
+  if (upErr) {
+    logger.error("[upload] storage.upload", upErr);
+    return { ok: false, error: upErr.message || "Error al subir a Storage" };
+  }
+
+  const { data: pub } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(path);
+  if (!pub?.publicUrl) return { ok: false, error: "URL pública no disponible" };
+
+  return { ok: true, url: pub.publicUrl, path };
+}
+
 /**
- * Flujo principal (fiable):
- *   POST JSON { action: "sign", filename, contentType, size? }
- *   → { signedUrl, path, publicUrl, token, contentType }
- * El navegador hace PUT del archivo directo a Supabase (no pasa por Next).
+ * POST /api/admin/products/upload
  *
- * Fallback opcional:
- *   POST JSON { action: "base64", filename, contentType, dataBase64 }
- *   para archivos muy pequeños si el signed upload falla.
+ * Principal: cuerpo binario + headers X-Filename / X-Content-Type
+ * Fallback: JSON { dataBase64, filename, contentType }
  */
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin(req);
@@ -77,124 +108,84 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Supabase no configurado" }, { status: 503 });
   }
 
-  let body: {
-    action?: string;
-    filename?: string;
-    contentType?: string;
-    size?: number;
-    dataBase64?: string;
-  };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Se espera JSON { action, filename, contentType }" },
-      { status: 400 }
-    );
-  }
+  const headerCt = (req.headers.get("content-type") || "").toLowerCase();
 
-  const filename = (body.filename || "foto.jpg").slice(0, 180);
-  const mime = resolveMime(body.contentType, filename);
-  if (!mime) {
-    return NextResponse.json(
-      {
-        error:
-          "Formato no soportado. Usa JPEG, PNG o WebP (convierte HEIC antes de subir).",
-      },
-      { status: 400 }
-    );
-  }
+  let buffer: Buffer;
+  let filename = "foto.jpg";
+  let declaredType: string | undefined;
 
-  if (typeof body.size === "number" && (body.size <= 0 || body.size > MAX_BYTES)) {
-    return NextResponse.json(
-      { error: "La imagen debe pesar entre 1 byte y 2,5 MB" },
-      { status: 400 }
-    );
-  }
-
-  const bucketOk = await ensureBucket();
-  if (!bucketOk.ok) {
-    return NextResponse.json({ error: bucketOk.error }, { status: bucketOk.status });
-  }
-
-  const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
-  const path = `catalog/${new Date().toISOString().slice(0, 10)}/${randomBytes(12).toString("hex")}.${ext}`;
-
-  const action = body.action || "sign";
-
-  // --- Signed URL (recomendado) ---
-  if (action === "sign") {
-    const { data, error } = await supabaseAdmin.storage
-      .from(BUCKET)
-      .createSignedUploadUrl(path);
-
-    if (error || !data?.signedUrl) {
-      logger.error("[upload] createSignedUploadUrl", error);
-      return NextResponse.json(
-        {
-          error:
-            error?.message ||
-            "No se pudo firmar la subida. Verifica el bucket product-images.",
-        },
-        { status: 500 }
-      );
+  if (headerCt.includes("application/json")) {
+    let body: {
+      filename?: string;
+      contentType?: string;
+      dataBase64?: string;
+    };
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: "JSON inválido" }, { status: 400 });
     }
-
-    const { data: pub } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(path);
-
-    logger.info("[upload] signed", { path });
-    return NextResponse.json({
-      mode: "signed",
-      signedUrl: data.signedUrl,
-      token: data.token,
-      path: data.path || path,
-      publicUrl: pub?.publicUrl,
-      contentType: mime,
-    });
-  }
-
-  // --- Base64 fallback ---
-  if (action === "base64") {
     const raw = body.dataBase64;
     if (!raw || typeof raw !== "string") {
-      return NextResponse.json({ error: "dataBase64 requerido" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Envía binario (X-Filename) o JSON con dataBase64" },
+        { status: 400 }
+      );
     }
     const i = raw.indexOf("base64,");
     const b64 = i >= 0 ? raw.slice(i + 7) : raw;
-    let buffer: Buffer;
     try {
       buffer = Buffer.from(b64, "base64");
     } catch {
       return NextResponse.json({ error: "Base64 inválido" }, { status: 400 });
     }
-    if (buffer.length <= 0 || buffer.length > MAX_BYTES) {
-      return NextResponse.json(
-        { error: "La imagen debe pesar entre 1 byte y 2,5 MB" },
-        { status: 400 }
-      );
+    filename = (body.filename || "foto.jpg").slice(0, 180);
+    declaredType = body.contentType;
+  } else {
+    try {
+      buffer = Buffer.from(await req.arrayBuffer());
+    } catch (err) {
+      logger.error("[upload] arrayBuffer", err);
+      return NextResponse.json({ error: "No se pudo leer el cuerpo" }, { status: 400 });
     }
-
-    const { error: upErr } = await supabaseAdmin.storage.from(BUCKET).upload(path, buffer, {
-      contentType: mime,
-      upsert: false,
-    });
-    if (upErr) {
-      logger.error("[upload] storage base64", upErr);
-      return NextResponse.json(
-        { error: upErr.message || "Error al subir" },
-        { status: 500 }
-      );
+    const rawName = req.headers.get("x-filename") || "foto.jpg";
+    try {
+      filename = decodeURIComponent(rawName).slice(0, 180);
+    } catch {
+      filename = rawName.slice(0, 180);
     }
-    const { data: pub } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(path);
-    if (!pub?.publicUrl) {
-      return NextResponse.json({ error: "URL pública no disponible" }, { status: 500 });
-    }
-    logger.info("[upload] base64 ok", { path, size: buffer.length });
-    return NextResponse.json({ mode: "base64", url: pub.publicUrl, path, size: buffer.length });
+    declaredType =
+      req.headers.get("x-content-type") || headerCt.split(";")[0] || undefined;
   }
 
-  return NextResponse.json(
-    { error: "action debe ser 'sign' o 'base64'" },
-    { status: 400 }
-  );
+  if (!buffer || buffer.length <= 0) {
+    return NextResponse.json({ error: "Archivo vacío" }, { status: 400 });
+  }
+  if (buffer.length > MAX_BYTES) {
+    return NextResponse.json(
+      { error: "La imagen debe pesar máximo 2,5 MB" },
+      { status: 400 }
+    );
+  }
+
+  const mime = resolveMime(declaredType, filename) || mimeFromMagic(buffer);
+  if (!mime) {
+    return NextResponse.json(
+      { error: "Formato no soportado. Usa JPEG, PNG o WebP (no HEIC)." },
+      { status: 400 }
+    );
+  }
+
+  const result = await uploadBuffer(buffer, mime);
+  if (!result.ok) {
+    return NextResponse.json({ error: result.error }, { status: 500 });
+  }
+
+  logger.info("[upload] ok", { path: result.path, size: buffer.length, mime });
+  return NextResponse.json({
+    url: result.url,
+    path: result.path,
+    size: buffer.length,
+    contentType: mime,
+  });
 }
