@@ -196,18 +196,47 @@ export default function AdminProductosClient() {
     }
   };
 
+  const fileToBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = reader.result;
+        if (typeof result !== "string") {
+          reject(new Error("No se pudo leer el archivo"));
+          return;
+        }
+        const comma = result.indexOf(",");
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(new Error("Error leyendo el archivo"));
+      reader.readAsDataURL(file);
+    });
+
   const subirFoto = async (file: File | null) => {
     if (!file) return;
+    if (file.size > 2.5 * 1024 * 1024) {
+      setError("La imagen debe pesar máximo 2,5 MB");
+      return;
+    }
     setUploading(true);
     setError(null);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("/api/admin/products/upload", { method: "POST", body: fd });
+      const dataBase64 = await fileToBase64(file);
+      const res = await fetch("/api/admin/products/upload", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: file.name || "foto.jpg",
+          contentType: file.type || "image/jpeg",
+          dataBase64,
+        }),
+      });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Error al subir");
+      if (!res.ok) throw new Error(data.error || data.detail || "Error al subir");
+      if (!data.url) throw new Error("El servidor no devolvió URL de imagen");
       setForm((f) => ({ ...f, imagen_url: data.url as string }));
-      setMsg("Foto subida correctamente");
+      setMsg("Foto subida correctamente — pulsa Guardar para aplicarla");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error al subir foto");
     } finally {
@@ -413,7 +442,7 @@ export default function AdminProductosClient() {
                     <span>{uploading ? "Subiendo…" : "📁 Elegir archivo del equipo"}</span>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp"
+                      accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
                       className="hidden"
                       disabled={uploading}
                       onChange={(e) => {
@@ -436,7 +465,7 @@ export default function AdminProductosClient() {
                     <img src={form.imagen_url} alt="Vista previa" className="w-full h-full object-cover" />
                   </div>
                 ) : null}
-                <p className="mt-1 text-[11px] text-gray-500">JPEG/PNG/WebP · máx. 2,5 MB · Supabase Storage</p>
+                <p className="mt-1 text-[11px] text-gray-500">JPEG/PNG/WebP · máx. 2,5 MB · luego pulsa Guardar</p>
               </div>
               <div>
                 <label className={labelCls}>Socio / responsable</label>
@@ -451,7 +480,7 @@ export default function AdminProductosClient() {
               <button type="button" onClick={() => setModal(null)} className="px-4 py-2 rounded-lg text-sm text-gray-300 hover:bg-gray-800">
                 Cancelar
               </button>
-              <button type="button" disabled={saving} onClick={guardar} className="px-4 py-2 rounded-lg text-sm bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50">
+              <button type="button" disabled={saving || uploading} onClick={guardar} className="px-4 py-2 rounded-lg text-sm bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50">
                 {saving ? "Guardando…" : "Guardar"}
               </button>
             </div>
