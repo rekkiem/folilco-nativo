@@ -196,48 +196,59 @@ export default function AdminProductosClient() {
     }
   };
 
-  const fileToBase64 = (file: File): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result;
-        if (typeof result !== "string") {
-          reject(new Error("No se pudo leer el archivo"));
-          return;
-        }
-        const comma = result.indexOf(",");
-        resolve(comma >= 0 ? result.slice(comma + 1) : result);
-      };
-      reader.onerror = () => reject(new Error("Error leyendo el archivo"));
-      reader.readAsDataURL(file);
-    });
-
   const subirFoto = async (file: File | null) => {
     if (!file) return;
     if (file.size > 2.5 * 1024 * 1024) {
       setError("La imagen debe pesar máximo 2,5 MB");
       return;
     }
+    const name = file.name || "foto.jpg";
+    const lower = name.toLowerCase();
+    if (lower.endsWith(".heic") || lower.endsWith(".heif")) {
+      setError("Formato HEIC no soportado. Guarda la foto como JPEG o PNG y vuelve a intentar.");
+      return;
+    }
     setUploading(true);
     setError(null);
+    setMsg("Subiendo foto…");
     try {
-      const dataBase64 = await fileToBase64(file);
-      const res = await fetch("/api/admin/products/upload", {
+      const signRes = await fetch("/api/admin/products/upload", {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          filename: file.name || "foto.jpg",
+          action: "sign",
+          filename: name,
           contentType: file.type || "image/jpeg",
-          dataBase64,
+          size: file.size,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || data.detail || "Error al subir");
-      if (!data.url) throw new Error("El servidor no devolvió URL de imagen");
-      setForm((f) => ({ ...f, imagen_url: data.url as string }));
-      setMsg("Foto subida correctamente — pulsa Guardar para aplicarla");
+      const signData = await signRes.json();
+      if (!signRes.ok) {
+        throw new Error(signData.error || "No se pudo preparar la subida");
+      }
+      if (!signData.signedUrl || !signData.publicUrl) {
+        throw new Error("Respuesta de firma incompleta");
+      }
+
+      const putRes = await fetch(signData.signedUrl as string, {
+        method: "PUT",
+        headers: {
+          "Content-Type": (signData.contentType as string) || file.type || "image/jpeg",
+        },
+        body: file,
+      });
+      if (!putRes.ok) {
+        const text = await putRes.text().catch(() => "");
+        throw new Error(
+          `Storage rechazó el archivo (${putRes.status}). ${text.slice(0, 120) || "¿Bucket product-images público?"}`
+        );
+      }
+
+      setForm((f) => ({ ...f, imagen_url: signData.publicUrl as string }));
+      setMsg("Foto subida — pulsa Guardar para aplicarla a la estancia");
     } catch (e) {
+      setMsg(null);
       setError(e instanceof Error ? e.message : "Error al subir foto");
     } finally {
       setUploading(false);
