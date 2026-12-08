@@ -205,48 +205,34 @@ export default function AdminProductosClient() {
     const name = file.name || "foto.jpg";
     const lower = name.toLowerCase();
     if (lower.endsWith(".heic") || lower.endsWith(".heif")) {
-      setError("Formato HEIC no soportado. Guarda la foto como JPEG o PNG y vuelve a intentar.");
+      setError("Formato HEIC no soportado. Exporta como JPEG/PNG.");
       return;
     }
     setUploading(true);
     setError(null);
     setMsg("Subiendo foto…");
     try {
-      const signRes = await fetch("/api/admin/products/upload", {
+      const bytes = await file.arrayBuffer();
+      const res = await fetch("/api/admin/products/upload", {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "sign",
-          filename: name,
-          contentType: file.type || "image/jpeg",
-          size: file.size,
-        }),
-      });
-      const signData = await signRes.json();
-      if (!signRes.ok) {
-        throw new Error(signData.error || "No se pudo preparar la subida");
-      }
-      if (!signData.signedUrl || !signData.publicUrl) {
-        throw new Error("Respuesta de firma incompleta");
-      }
-
-      const putRes = await fetch(signData.signedUrl as string, {
-        method: "PUT",
         headers: {
-          "Content-Type": (signData.contentType as string) || file.type || "image/jpeg",
+          "Content-Type": file.type || "application/octet-stream",
+          "X-Filename": encodeURIComponent(name),
+          "X-Content-Type": file.type || "image/jpeg",
         },
-        body: file,
+        body: bytes,
       });
-      if (!putRes.ok) {
-        const text = await putRes.text().catch(() => "");
-        throw new Error(
-          `Storage rechazó el archivo (${putRes.status}). ${text.slice(0, 120) || "¿Bucket product-images público?"}`
-        );
+      let data: { url?: string; error?: string } = {};
+      try {
+        data = await res.json();
+      } catch {
+        throw new Error(`Respuesta inválida del servidor (${res.status})`);
       }
-
-      setForm((f) => ({ ...f, imagen_url: signData.publicUrl as string }));
-      setMsg("Foto subida — pulsa Guardar para aplicarla a la estancia");
+      if (!res.ok) throw new Error(data.error || `Error ${res.status} al subir`);
+      if (!data.url) throw new Error("El servidor no devolvió URL");
+      setForm((f) => ({ ...f, imagen_url: data.url as string }));
+      setMsg("Foto subida — pulsa Guardar para aplicarla");
     } catch (e) {
       setMsg(null);
       setError(e instanceof Error ? e.message : "Error al subir foto");
@@ -322,7 +308,7 @@ export default function AdminProductosClient() {
       {loading ? (
         <div className="space-y-3">{[1, 2, 3].map((i) => <div key={i} className="h-24 rounded-xl bg-gray-800 animate-pulse" />)}</div>
       ) : filtrados.length === 0 ? (
-        <div className="rounded-xl border border-gray-800 bg-gray-900 p-8 text-center text-gray-400 text-sm">
+        <div className="rounded-xl border border-gray-800 bg-gray-900 p-8 text-center text-sm text-gray-400">
           No hay ítems en este filtro. Crea el primero con los botones de arriba.
         </div>
       ) : (
@@ -376,7 +362,7 @@ export default function AdminProductosClient() {
       )}
 
       <div className="mt-6 p-4 bg-gray-900 border border-gray-800 rounded-xl text-xs text-gray-500">
-        <strong className="text-gray-400">Fotos:</strong> puedes subir desde el equipo (Supabase Storage) o pegar una URL.
+        <strong className="text-gray-400">Fotos:</strong> sube JPEG/PNG/WebP (máx. 2,5 MB) o pega una URL.
         Los inactivos no aparecen en <code className="bg-gray-800 px-1 rounded">/reservar</code>.
       </div>
 
@@ -476,7 +462,7 @@ export default function AdminProductosClient() {
                     <img src={form.imagen_url} alt="Vista previa" className="w-full h-full object-cover" />
                   </div>
                 ) : null}
-                <p className="mt-1 text-[11px] text-gray-500">JPEG/PNG/WebP · máx. 2,5 MB · luego pulsa Guardar</p>
+                <p className="mt-1 text-[11px] text-gray-500">JPEG/PNG/WebP · máx. 2,5 MB · luego Guardar</p>
               </div>
               <div>
                 <label className={labelCls}>Socio / responsable</label>
