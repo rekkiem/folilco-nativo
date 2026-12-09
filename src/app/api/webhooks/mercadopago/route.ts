@@ -6,8 +6,13 @@ import { webhookLimiter, getClientIP } from "@/lib/rate-limit";
 import type { MercadoPagoWebhookBody } from "@/types";
 import { logger } from "@/lib/logger";
 
+export const runtime = "nodejs";
+
 /**
- * O0-1: webhook idempotente + confirmación atómica vía confirmar_pago.
+ * U-1: idempotencia por (payment_id + status).
+ * Eventos en error/recibido se reprocesan.
+ * Errores transitorios → HTTP 5xx (MP reintenta).
+ * Firma inválida / sin ref → 200.
  */
 export async function POST(req: NextRequest) {
   const ip = getClientIP(req);
@@ -44,125 +49,157 @@ export async function POST(req: NextRequest) {
 
   const paymentId = dataId;
 
-  const { error: insertEvtErr } = await supabaseAdmin.from("webhook_eventos").insert({
-    proveedor: "mercadopago",
-    evento_id: paymentId,
-    tipo: body.type,
-    payload: body as unknown as Record<string, unknown>,
-    estado: "recibido",
-  });
+  let pago: Awaited<ReturnType<typeof obtenerPago>>;
+  try {
+    pago = await obtenerPago(paymentId);
+  } catch (err) {
+    logger.error("[Webhook MP] Error consultando pago MP", err);
+    return NextResponse.json({ error: "mp_fetch_failed" }, { status: 502 });
+  }
 
-  if (insertEvtErr) {
-    if (insertEvtErr.code === "23505") {
-      logger.info(`[Webhook MP] Evento ${paymentId} ya registrado – idempotente`);
-      return NextResponse.json({ received: true, duplicate: true });
+  const externalRef = pago.external_reference as string | undefined;
+  const status = String(pago.status ?? "");
+  const amount =
+    typeof pago.transaction_amount === "number"
+      ? Math.round(pago.transaction_amount)
+      : null;
+  const currency = String(pago.currency_id ?? "CLP");
+
+  if (!externalRef) {
+    logger.warn(`[Webhook MP] Pago ${paymentId} sin external_reference`);
+    return NextResponse.json({ received: true });
+  }
+
+  logger.info(`[Webhook MP] Pago ${paymentId} status=${status} ref=${externalRef}`);
+
+  const { data: existing } = await supabaseAdmin
+    .from("webhook_eventos")
+    .select("id, estado")
+    .eq("proveedor", "mercadopago")
+    .eq("evento_id", paymentId)
+    .eq("payment_status", status)
+    .maybeSingle();
+
+  if (existing?.estado === "procesado") {
+    logger.info(`[Webhook MP] ${paymentId}:${status} ya procesado`);
+    return NextResponse.json({ received: true, duplicate: true });
+  }
+
+  if (!existing) {
+    const { error: insertEvtErr } = await supabaseAdmin.from("webhook_eventos").insert({
+      proveedor: "mercadopago",
+      evento_id: paymentId,
+      payment_status: status,
+      tipo: body.type,
+      payload: body as unknown as Record<string, unknown>,
+      estado: "recibido",
+    });
+    if (insertEvtErr && insertEvtErr.code !== "23505") {
+      logger.error("[Webhook MP] Error insert webhook_eventos", insertEvtErr);
+      return NextResponse.json({ error: "event_log_failed" }, { status: 500 });
     }
-    logger.error("[Webhook MP] Error insert webhook_eventos", insertEvtErr);
   }
 
   try {
-    const pago = await obtenerPago(paymentId);
-    const externalRef = pago.external_reference as string | undefined;
-    const status = String(pago.status ?? "");
-    const amount =
-      typeof pago.transaction_amount === "number"
-        ? Math.round(pago.transaction_amount)
-        : null;
-    const currency = String(pago.currency_id ?? "CLP");
+    const { data: rpcRows, error: rpcErr } = await supabaseAdmin.rpc("confirmar_pago", {
+      p_external_reference: externalRef,
+      p_payment_id: paymentId,
+      p_payment_status: status,
+      p_amount_cents: amount,
+      p_currency: currency,
+    });
 
-    logger.info(`[Webhook MP] Pago ${paymentId} status=${status} ref=${externalRef}`);
-
-    if (!externalRef) {
+    if (rpcErr) {
+      logger.error("[Webhook MP] RPC confirmar_pago", rpcErr);
       await supabaseAdmin
         .from("webhook_eventos")
-        .update({ estado: "ignorado", procesado_at: new Date().toISOString() })
+        .update({
+          estado: "error",
+          error: rpcErr.message,
+          procesado_at: new Date().toISOString(),
+        })
         .eq("proveedor", "mercadopago")
-        .eq("evento_id", paymentId);
-      return NextResponse.json({ received: true });
+        .eq("evento_id", paymentId)
+        .eq("payment_status", status);
+      return NextResponse.json({ error: "rpc_failed" }, { status: 500 });
     }
 
-    if (status === "approved") {
-      const { data: conf, error: confErr } = await supabaseAdmin.rpc("confirmar_pago", {
-        p_external_reference: externalRef,
-        p_payment_id: paymentId,
-        p_payment_status: status,
-        p_amount_cents: amount,
-        p_currency: currency,
-      });
+    const row = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+    const resultado = String(row?.resultado ?? "unknown");
+    const numero = row?.numero as string | undefined;
+    const estadoNuevo = row?.estado_nuevo as string | undefined;
 
-      if (confErr) {
-        logger.error("[Webhook MP] confirmar_pago error", confErr);
-        await supabaseAdmin
-          .from("webhook_eventos")
-          .update({
-            estado: "error",
-            error: confErr.message,
-            procesado_at: new Date().toISOString(),
-          })
-          .eq("proveedor", "mercadopago")
-          .eq("evento_id", paymentId);
-        return NextResponse.json({ received: true });
+    logger.info(`[Webhook MP] confirmar_pago → ${resultado}`, { numero, estadoNuevo });
+
+    if (resultado === "confirmada" && row?.reserva_id) {
+      const { data: resFull } = await supabaseAdmin
+        .from("reservas")
+        .select(
+          "numero, cliente_nombre, cliente_telefono, cliente_email, fecha_inicio, fecha_fin, precio_total_clp, producto_id"
+        )
+        .eq("id", row.reserva_id)
+        .maybeSingle();
+
+      let productoNombre = "";
+      if (resFull?.producto_id) {
+        const { data: prod } = await supabaseAdmin
+          .from("productos")
+          .select("nombre")
+          .eq("id", resFull.producto_id)
+          .maybeSingle();
+        productoNombre = prod?.nombre ?? "";
       }
 
-      const row = Array.isArray(conf) ? conf[0] : conf;
-      const resultado = row?.resultado as string;
+      const tel = (resFull?.cliente_telefono || "").replace(/\D/g, "");
+      const wa = tel ? `https://wa.me/${tel.startsWith("56") ? tel : "56" + tel}` : "";
+      const msg = [
+        `✅ Reserva confirmada ${resFull?.numero ?? numero}`,
+        `Cliente: ${resFull?.cliente_nombre ?? "—"}`,
+        `Tel: ${resFull?.cliente_telefono ?? "—"} ${wa ? `\n${wa}` : ""}`,
+        `Email: ${resFull?.cliente_email ?? "—"}`,
+        `Producto: ${productoNombre}`,
+        `Fechas: ${resFull?.fecha_inicio ?? "?"} → ${resFull?.fecha_fin ?? "?"}`,
+        `Monto: $${resFull?.precio_total_clp ?? amount ?? "?"} CLP`,
+      ].join("\n");
 
-      if (resultado === "confirmada") {
-        await enviarTelegram(
-          `✅ Reserva confirmada ${row.numero}\nPago MP: ${paymentId}\nMonto: $${amount} CLP`
-        );
+      await enviarTelegram(msg);
+
+      if (resFull?.cliente_email) {
         await supabaseAdmin.from("outbox").insert({
           tipo: "reserva_confirmada",
           payload: {
-            reserva_id: row.reserva_id,
-            numero: row.numero,
-            payment_id: paymentId,
+            email: resFull.cliente_email,
+            numero: resFull.numero,
+            nombre: resFull.cliente_nombre,
+            fecha_inicio: resFull.fecha_inicio,
+            fecha_fin: resFull.fecha_fin,
+            producto: productoNombre,
+            monto: resFull.precio_total_clp,
           },
+          estado: "pendiente",
+          intentos: 0,
+          max_intentos: 5,
+          proximo_intento: new Date().toISOString(),
         });
-      } else if (resultado === "pago_huerfano") {
-        await enviarTelegram(
-          `⚠️ PAGO HUÉRFANO\nReserva: ${row.numero}\nPago: ${paymentId}\nMonto: $${amount}\nRevisar en MP y admin.`
-        );
-      } else if (resultado === "monto_invalido" || resultado === "moneda_invalida") {
-        await enviarTelegram(
-          `⚠️ Pago inconsistente (${resultado})\nRef: ${externalRef}\nPago: ${paymentId}`
-        );
       }
-
-      await supabaseAdmin
-        .from("webhook_eventos")
-        .update({ estado: "procesado", procesado_at: new Date().toISOString() })
-        .eq("proveedor", "mercadopago")
-        .eq("evento_id", paymentId);
-
-      return NextResponse.json({ received: true, resultado });
-    }
-
-    if (["rejected", "cancelled", "refunded", "charged_back"].includes(status)) {
-      await supabaseAdmin.rpc("confirmar_pago", {
-        p_external_reference: externalRef,
-        p_payment_id: paymentId,
-        p_payment_status: status,
-        p_amount_cents: amount,
-        p_currency: currency,
-      });
-      if (status === "charged_back" || status === "refunded") {
-        await enviarTelegram(`🔔 MP ${status}: pago ${paymentId} ref ${externalRef}`);
-      }
-    } else {
-      await supabaseAdmin
-        .from("reservas")
-        .update({ mp_payment_id: paymentId, mp_payment_status: status })
-        .eq("mp_external_reference", externalRef);
+    } else if (
+      ["reembolsada", "contracargo", "reembolso_parcial", "ya_confirmada_otro_pago", "pago_huerfano"].includes(
+        resultado
+      )
+    ) {
+      await enviarTelegram(
+        `🔔 MP ${resultado}: pago ${paymentId} ref ${externalRef} reserva ${numero ?? "—"}`
+      );
     }
 
     await supabaseAdmin
       .from("webhook_eventos")
-      .update({ estado: "procesado", procesado_at: new Date().toISOString() })
+      .update({ estado: "procesado", procesado_at: new Date().toISOString(), error: null })
       .eq("proveedor", "mercadopago")
-      .eq("evento_id", paymentId);
+      .eq("evento_id", paymentId)
+      .eq("payment_status", status);
 
-    return NextResponse.json({ received: true });
+    return NextResponse.json({ received: true, resultado });
   } catch (err) {
     logger.error("[Webhook MP] Error:", err);
     await supabaseAdmin
@@ -173,7 +210,8 @@ export async function POST(req: NextRequest) {
         procesado_at: new Date().toISOString(),
       })
       .eq("proveedor", "mercadopago")
-      .eq("evento_id", paymentId);
-    return NextResponse.json({ received: true });
+      .eq("evento_id", paymentId)
+      .eq("payment_status", status);
+    return NextResponse.json({ error: "processing_failed" }, { status: 500 });
   }
 }
