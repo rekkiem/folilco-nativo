@@ -12,7 +12,8 @@
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "test:e2e": "playwright test",
-    "test:load": "node tests/load/reservas-concurrentes.js"
+    "test:load": "node tests/load/reservas-concurrentes.js",
+    "verify:db": "node scripts/verify-db.mjs"
   },
   "dependencies": {
     "next": "^15.3.2",

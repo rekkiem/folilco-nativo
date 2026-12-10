@@ -3,7 +3,6 @@ import { supabaseAdmin } from "@/lib/supabase";
 import { logger } from "@/lib/logger";
 import { isSupabaseConfigured, allowDemoMode } from "@/lib/env";
 
-// Datos de fallback para desarrollo sin Supabase configurado
 const DEMO_TIMESTAMP = "2025-01-01T00:00:00.000Z";
 
 const FALLBACK_PRODUCTS = [
@@ -14,15 +13,11 @@ const FALLBACK_PRODUCTS = [
     tipo: "alojamiento",
     precio_clp: 85000,
     capacidad: 2,
-    imagen_url: "https://images.unsplash.com/photo-1482192505345-5852cc56a9b7?w=600&q=80",
+    imagen_url: "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&q=80",
     activo: true,
     duracion_noches: 1,
     duracion_horas: null,
     stock_actual: null,
-    stock_minimo: null,
-    socio_responsable: "María González",
-    created_at: DEMO_TIMESTAMP,
-    updated_at: DEMO_TIMESTAMP,
   },
   {
     id: "00000000-0000-0000-0000-000000000002",
@@ -36,10 +31,6 @@ const FALLBACK_PRODUCTS = [
     duracion_noches: 1,
     duracion_horas: null,
     stock_actual: null,
-    stock_minimo: null,
-    socio_responsable: "Carlos Muñoz",
-    created_at: DEMO_TIMESTAMP,
-    updated_at: DEMO_TIMESTAMP,
   },
   {
     id: "00000000-0000-0000-0000-000000000003",
@@ -53,10 +44,6 @@ const FALLBACK_PRODUCTS = [
     duracion_noches: 1,
     duracion_horas: null,
     stock_actual: null,
-    stock_minimo: null,
-    socio_responsable: "Ana Pinto",
-    created_at: DEMO_TIMESTAMP,
-    updated_at: DEMO_TIMESTAMP,
   },
   {
     id: "00000000-0000-0000-0000-000000000004",
@@ -70,10 +57,6 @@ const FALLBACK_PRODUCTS = [
     duracion_noches: null,
     duracion_horas: 4,
     stock_actual: null,
-    stock_minimo: null,
-    socio_responsable: "Roberto Salvo",
-    created_at: DEMO_TIMESTAMP,
-    updated_at: DEMO_TIMESTAMP,
   },
   {
     id: "00000000-0000-0000-0000-000000000005",
@@ -87,10 +70,6 @@ const FALLBACK_PRODUCTS = [
     duracion_noches: null,
     duracion_horas: 6,
     stock_actual: null,
-    stock_minimo: null,
-    socio_responsable: "María González",
-    created_at: DEMO_TIMESTAMP,
-    updated_at: DEMO_TIMESTAMP,
   },
   {
     id: "00000000-0000-0000-0000-000000000006",
@@ -104,10 +83,6 @@ const FALLBACK_PRODUCTS = [
     duracion_noches: null,
     duracion_horas: null,
     stock_actual: 50,
-    stock_minimo: 10,
-    socio_responsable: "Pedro Flores",
-    created_at: DEMO_TIMESTAMP,
-    updated_at: DEMO_TIMESTAMP,
   },
   {
     id: "00000000-0000-0000-0000-000000000007",
@@ -121,10 +96,6 @@ const FALLBACK_PRODUCTS = [
     duracion_noches: null,
     duracion_horas: null,
     stock_actual: 30,
-    stock_minimo: 5,
-    socio_responsable: "Ana Pinto",
-    created_at: DEMO_TIMESTAMP,
-    updated_at: DEMO_TIMESTAMP,
   },
 ];
 
@@ -132,19 +103,14 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const tipo = searchParams.get("tipo");
 
-  // Demo solo fuera de producción (F0-06 / E-20)
   if (!isSupabaseConfigured()) {
     if (!allowDemoMode()) {
-      return NextResponse.json(
-        { error: "Catálogo no disponible" },
-        { status: 503 }
-      );
+      return NextResponse.json({ error: "Catálogo no disponible" }, { status: 503 });
     }
     logger.warn("[API products] Supabase no configurado – usando datos de demo");
     const filtered = tipo
       ? FALLBACK_PRODUCTS.filter((p) => p.tipo === tipo)
       : FALLBACK_PRODUCTS;
-
     return NextResponse.json(filtered, {
       headers: {
         "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",
@@ -154,16 +120,17 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    // O0-2: no exponer ics_token ni campos internos
     let query = supabaseAdmin
       .from("productos")
-      .select("*")
+      .select(
+        "id, nombre, descripcion, tipo, precio_clp, capacidad, imagen_url, activo, duracion_noches, duracion_horas, stock_actual"
+      )
       .eq("activo", true)
       .order("tipo")
       .order("nombre");
 
-    if (tipo) {
-      query = query.eq("tipo", tipo);
-    }
+    if (tipo) query = query.eq("tipo", tipo);
 
     const { data, error } = await query;
 
@@ -186,9 +153,6 @@ export async function GET(req: NextRequest) {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Error desconocido";
     logger.error("[API products] Error inesperado", { message });
-    return NextResponse.json(
-      { error: "Error interno del servidor" },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "Error interno del servidor" }, { status: 500 });
   }
 }

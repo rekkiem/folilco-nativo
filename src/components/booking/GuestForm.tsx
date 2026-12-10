@@ -56,7 +56,7 @@ export default function GuestForm({ nombre, email, telefono, rut, nota, onContin
       <div className="mb-8">
         <h2 className="font-display text-2xl text-forest-900 mb-1">Tus datos</h2>
         <p className="text-forest-500 text-sm">
-          Necesitamos estos datos para enviarte la confirmación y el WhatsApp de llegada.
+          Necesitamos estos datos para confirmar tu reserva y contactarte si hace falta.
         </p>
       </div>
 
@@ -111,7 +111,7 @@ export default function GuestForm({ nombre, email, telefono, rut, nota, onContin
             <p className="text-red-500 text-xs mt-1">{errors.huespedTelefono}</p>
           )}
           <p className="text-forest-400 text-xs mt-1">
-            📱 Te enviaremos la confirmación e instrucciones de llegada por WhatsApp
+            Recibirás la confirmación por correo; si no te llega, escríbenos por WhatsApp
           </p>
         </div>
 
