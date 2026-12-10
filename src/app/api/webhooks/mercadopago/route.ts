@@ -183,12 +183,21 @@ export async function POST(req: NextRequest) {
         });
       }
     } else if (
-      ["reembolsada", "contracargo", "reembolso_parcial", "ya_confirmada_otro_pago", "pago_huerfano"].includes(
-        resultado
-      )
+      [
+        "reembolsada",
+        "contracargo",
+        "reembolso_parcial",
+        "ya_confirmada_otro_pago",
+        "pago_huerfano",
+        "monto_invalido",
+        "moneda_invalida",
+        "reserva_no_encontrada",
+      ].includes(resultado)
     ) {
+      const critico = ["monto_invalido", "moneda_invalida", "reserva_no_encontrada", "pago_huerfano"].includes(resultado);
       await enviarTelegram(
-        `🔔 MP ${resultado}: pago ${paymentId} ref ${externalRef} reserva ${numero ?? "—"}`
+        `${critico ? "🚨 REVISAR A MANO" : "🔔"} MP ${resultado}: pago ${paymentId} ` +
+          `($${amount ?? "?"} ${currency}) ref ${externalRef} reserva ${numero ?? "—"}`
       );
     }
 
