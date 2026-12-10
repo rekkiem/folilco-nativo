@@ -4,6 +4,66 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 type Tipo = "alojamiento" | "experiencia" | "producto";
 
+/** Límite que acepta el servidor (debe coincidir con upload/route.ts). */
+const MAX_BYTES = 2.5 * 1024 * 1024;
+/** Lado mayor tras optimizar: suficiente para la web y cuida el 1 GB gratuito de Storage. */
+const MAX_LADO_PX = 1600;
+/** Bajo este peso y tamaño se sube tal cual, sin recomprimir. */
+const SUBIR_TAL_CUAL_BYTES = 800 * 1024;
+
+/**
+ * Lee la foto elegida y la optimiza en el navegador (redimensiona y recomprime),
+ * para que el usuario pueda elegir cualquier foto del equipo aunque pese 8 MB.
+ */
+async function prepararImagen(file: File): Promise<{ data: Blob; name: string; type: string }> {
+  let bmp: ImageBitmap;
+  try {
+    try {
+      bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    } catch {
+      bmp = await createImageBitmap(file);
+    }
+  } catch {
+    throw new Error(
+      "No se pudo leer la imagen. Usa un archivo JPEG, PNG o WebP válido (las fotos HEIC del iPhone no se pueden abrir: expórtalas como JPEG)."
+    );
+  }
+
+  const escala = Math.min(1, MAX_LADO_PX / Math.max(bmp.width, bmp.height));
+  const tipoOriginal = ["image/jpeg", "image/png", "image/webp"].includes(file.type) ? file.type : "";
+  if (escala === 1 && file.size <= SUBIR_TAL_CUAL_BYTES && tipoOriginal) {
+    bmp.close();
+    return { data: file, name: file.name || "foto", type: tipoOriginal };
+  }
+
+  const w = Math.max(1, Math.round(bmp.width * escala));
+  const h = Math.max(1, Math.round(bmp.height * escala));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    bmp.close();
+    throw new Error("Tu navegador no pudo procesar la imagen.");
+  }
+  ctx.drawImage(bmp, 0, 0, w, h);
+  bmp.close();
+
+  const base = (file.name || "foto").replace(/\.[^.]+$/, "") || "foto";
+  const intentos: [string, number][] = [
+    ["image/webp", 0.85],
+    ["image/jpeg", 0.85],
+    ["image/jpeg", 0.7],
+  ];
+  for (const [type, calidad] of intentos) {
+    const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, type, calidad));
+    if (blob && blob.type === type && blob.size > 0 && blob.size <= MAX_BYTES) {
+      return { data: blob, name: `${base}.${type === "image/webp" ? "webp" : "jpg"}`, type };
+    }
+  }
+  throw new Error("La imagen sigue siendo demasiado pesada tras optimizarla. Prueba con otra foto.");
+}
+
 interface ProductoAdmin {
   id: string;
   nombre: string;
@@ -76,6 +136,8 @@ export default function AdminProductosClient() {
   const [form, setForm] = useState<FormState>(emptyForm());
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  /** URL de foto que el navegador no pudo cargar (para avisar en la vista previa). */
+  const [fotoRota, setFotoRota] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -198,28 +260,26 @@ export default function AdminProductosClient() {
 
   const subirFoto = async (file: File | null) => {
     if (!file) return;
-    if (file.size > 2.5 * 1024 * 1024) {
-      setError("La imagen debe pesar máximo 2,5 MB");
-      return;
-    }
-    const name = file.name || "foto.jpg";
-    const lower = name.toLowerCase();
+    const lower = (file.name || "").toLowerCase();
     if (lower.endsWith(".heic") || lower.endsWith(".heif")) {
-      setError("Formato HEIC no soportado. Exporta como JPEG/PNG.");
+      setMsg(null);
+      setError("Formato HEIC no soportado. Exporta la foto como JPEG o PNG.");
       return;
     }
     setUploading(true);
     setError(null);
-    setMsg("Subiendo foto…");
+    setMsg("Optimizando y subiendo foto…");
     try {
-      const bytes = await file.arrayBuffer();
+      // Cualquier foto del equipo sirve: se optimiza aquí antes de subirla.
+      const { data: blob, name, type } = await prepararImagen(file);
+      const bytes = await blob.arrayBuffer();
       const res = await fetch("/api/admin/products/upload", {
         method: "POST",
         credentials: "include",
         headers: {
-          "Content-Type": file.type || "application/octet-stream",
+          "Content-Type": type,
           "X-Filename": encodeURIComponent(name),
-          "X-Content-Type": file.type || "image/jpeg",
+          "X-Content-Type": type,
         },
         body: bytes,
       });
@@ -279,10 +339,11 @@ export default function AdminProductosClient() {
         </div>
       </div>
 
-      {msg && (
+      {/* Con el modal abierto estos avisos quedarían tapados: se muestran dentro del modal. */}
+      {!modal && msg && (
         <div className="mb-4 rounded-lg border border-emerald-700/50 bg-emerald-900/20 px-4 py-2 text-sm text-emerald-300">{msg}</div>
       )}
-      {error && (
+      {!modal && error && (
         <div className="mb-4 rounded-lg border border-red-700/50 bg-red-900/20 px-4 py-2 text-sm text-red-300">{error}</div>
       )}
 
@@ -378,6 +439,12 @@ export default function AdminProductosClient() {
               </button>
             </div>
             <div className="p-5 space-y-4">
+              {msg && (
+                <div role="status" className="rounded-lg border border-emerald-700/50 bg-emerald-900/20 px-3 py-2 text-sm text-emerald-300">{msg}</div>
+              )}
+              {error && (
+                <div role="alert" className="rounded-lg border border-red-700/50 bg-red-900/20 px-3 py-2 text-sm text-red-300">{error}</div>
+              )}
               {modal === "nuevo" && (
                 <div>
                   <label className={labelCls}>Tipo</label>
@@ -457,12 +524,24 @@ export default function AdminProductosClient() {
                   />
                 </div>
                 {form.imagen_url ? (
-                  <div className="mt-2 h-32 rounded-lg overflow-hidden bg-gray-800 border border-gray-700">
+                  <div className="mt-2 h-32 rounded-lg overflow-hidden bg-gray-800 border border-gray-700 relative">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={form.imagen_url} alt="Vista previa" className="w-full h-full object-cover" />
+                    <img
+                      key={form.imagen_url}
+                      src={form.imagen_url}
+                      alt="Vista previa"
+                      className="w-full h-full object-cover"
+                      onLoad={() => setFotoRota(null)}
+                      onError={() => setFotoRota(form.imagen_url)}
+                    />
+                    {fotoRota === form.imagen_url && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-gray-900 px-4 text-center text-xs text-amber-300">
+                        Esta dirección no devuelve una imagen (puede haber sido eliminada). Sube una foto del equipo o prueba otra URL.
+                      </div>
+                    )}
                   </div>
                 ) : null}
-                <p className="mt-1 text-[11px] text-gray-500">JPEG/PNG/WebP · máx. 2,5 MB · luego Guardar</p>
+                <p className="mt-1 text-[11px] text-gray-500">JPEG, PNG o WebP de cualquier peso (se optimiza sola) · luego pulsa Guardar</p>
               </div>
               <div>
                 <label className={labelCls}>Socio / responsable</label>
