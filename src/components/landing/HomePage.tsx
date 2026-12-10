@@ -1,58 +1,25 @@
-"use client";
-
 import Link from "next/link";
-import Image from "next/image";
+import FotoCatalogo from "./FotoCatalogo";
+import type { CatalogoPublico } from "@/lib/catalogo-publico";
 
-const ALOJAMIENTOS = [
-  {
-    nombre: "Cabaña del Bosque",
-    desc: "Rodeada de bosque nativo para 2 personas. Incluye desayuno artesanal.",
-    precio: 85000,
-    img: "https://images.unsplash.com/photo-1482192505345-5852cc56a9b7?w=600&q=80",
-    id: "alojamiento-1",
-  },
-  {
-    nombre: "Domo Patagónico",
-    desc: "Vista al lago y cielo estrellado. Perfecta para desconectarse.",
-    precio: 120000,
-    img: "https://images.unsplash.com/photo-1510798831971-661eb04b3739?w=600&q=80",
-    id: "alojamiento-2",
-  },
-  {
-    nombre: "Cabaña Familiar",
-    desc: "Espaciosa cabaña para hasta 5 personas con fogón exterior.",
-    precio: 150000,
-    img: "https://images.unsplash.com/photo-1518780664697-55e3ad937233?w=600&q=80",
-    id: "alojamiento-3",
-  },
-];
-
-const EXPERIENCIAS = [
-  {
-    nombre: "Cabalgata al Volcán",
-    desc: "4 horas a caballo con guía local incluido.",
-    precio: 35000,
-    emoji: "🐴",
-  },
-  {
-    nombre: "Día de Campo",
-    desc: "Ordeña, queso artesanal y almuerzo campestre.",
-    precio: 28000,
-    emoji: "🌾",
-  },
-  {
-    nombre: "Noche de Fogón",
-    desc: "Música, leyendas mapuche y asado en comunidad.",
-    precio: 15000,
-    emoji: "🔥",
-  },
-];
+/** Emoji de la tarjeta de experiencia según su nombre (el catálogo no guarda emoji). */
+function emojiExperiencia(nombre: string): string {
+  const n = nombre.toLowerCase();
+  if (/cabalg|caballo/.test(n)) return "🐴";
+  if (/campo|orde|granja|queso/.test(n)) return "🌾";
+  if (/fog[oó]n|noche|asado/.test(n)) return "🔥";
+  if (/trek|sender|caminat|volc/.test(n)) return "🥾";
+  if (/kayak|lago|r[ií]o|pesca/.test(n)) return "🛶";
+  return "🌿";
+}
 
 function formatCLP(n: number) {
   return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", minimumFractionDigits: 0 }).format(n);
 }
 
-export default function HomePage() {
+export default function HomePage({ catalogo }: { catalogo: CatalogoPublico }) {
+  const { alojamientos, experiencias, productos } = catalogo;
+  const fotoProductos = productos.find((p) => p.imagen_url)?.imagen_url ?? null;
   return (
     <div className="min-h-screen">
       {/* ── NAV ─────────────────────────────────────────── */}
@@ -62,9 +29,9 @@ export default function HomePage() {
             🌿 Folilco Nativo
           </Link>
           <div className="hidden md:flex items-center gap-6 text-sm text-cream-200">
-            <a href="#alojamiento" className="hover:text-honey-400 transition-colors">Alojamiento</a>
-            <a href="#experiencias" className="hover:text-honey-400 transition-colors">Experiencias</a>
-            <a href="#productos" className="hover:text-honey-400 transition-colors">Productos</a>
+            {alojamientos.length > 0 && <a href="#alojamiento" className="hover:text-honey-400 transition-colors">Alojamiento</a>}
+            {experiencias.length > 0 && <a href="#experiencias" className="hover:text-honey-400 transition-colors">Experiencias</a>}
+            {productos.length > 0 && <a href="#productos" className="hover:text-honey-400 transition-colors">Productos</a>}
             <a href="#nosotros" className="hover:text-honey-400 transition-colors">Nosotros</a>
           </div>
           <Link href="/reservar" className="btn-honey text-sm px-4 py-2">
@@ -117,10 +84,10 @@ export default function HomePage() {
         <div className="max-w-6xl mx-auto px-4 grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
           {[
             { n: "6", label: "Socios cooperativa" },
-            { n: "3", label: "Cabañas y domos" },
+            { n: String(alojamientos.length), label: "Cabañas y domos" },
             { n: "100%", label: "Producto local" },
             { n: "★ 4.9", label: "Valoración promedio" },
-          ].map((s) => (
+          ].filter((s) => s.n !== "0").map((s) => (
             <div key={s.label}>
               <div className="font-display text-3xl text-honey-400 mb-1">{s.n}</div>
               <div className="text-cream-300 text-sm">{s.label}</div>
@@ -130,6 +97,7 @@ export default function HomePage() {
       </section>
 
       {/* ── ALOJAMIENTO ─────────────────────────────────── */}
+      {alojamientos.length > 0 && (
       <section id="alojamiento" className="py-20 bg-cream-50">
         <div className="max-w-6xl mx-auto px-4">
           <div className="text-center mb-14">
@@ -139,24 +107,18 @@ export default function HomePage() {
               Cada espacio fue construido con materiales del lugar y pensado para desconectarte del ruido del mundo.
             </p>
           </div>
-          <div className="grid md:grid-cols-3 gap-8">
-            {ALOJAMIENTOS.map((a) => (
+          <div className={`grid gap-8 ${alojamientos.length >= 3 ? "md:grid-cols-3" : alojamientos.length === 2 ? "md:grid-cols-2 max-w-3xl mx-auto" : "max-w-md mx-auto"}`}>
+            {alojamientos.map((a) => (
               <div key={a.id} className="card overflow-hidden group">
                 <div className="relative h-56 overflow-hidden">
-                  <Image
-                    src={a.img}
-                    alt={a.nombre}
-                    fill
-                    sizes="(max-width: 768px) 100vw, 33vw"
-                    className="object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
+                  <FotoCatalogo src={a.imagen_url} alt={a.nombre} fallback="🏡" className="object-cover transition-transform duration-500 group-hover:scale-105" />
                   <div className="absolute bottom-3 right-3 bg-forest-900/80 backdrop-blur-sm text-honey-400 font-semibold text-sm px-3 py-1 rounded-full">
-                    desde {formatCLP(a.precio)}/noche
+                    desde {formatCLP(a.precio_clp)}/noche
                   </div>
                 </div>
                 <div className="p-6">
                   <h3 className="font-display text-xl text-forest-900 mb-2">{a.nombre}</h3>
-                  <p className="text-forest-600 text-sm mb-5">{a.desc}</p>
+                  <p className="text-forest-600 text-sm mb-5">{a.descripcion}</p>
                   <Link href="/reservar" className="btn-primary w-full text-sm">
                     Reservar
                   </Link>
@@ -166,8 +128,10 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+      )}
 
       {/* ── EXPERIENCIAS ────────────────────────────────── */}
+      {experiencias.length > 0 && (
       <section id="experiencias" className="py-20 bg-forest-900">
         <div className="max-w-6xl mx-auto px-4">
           <div className="text-center mb-14">
@@ -177,14 +141,14 @@ export default function HomePage() {
               Actividades guiadas por los socios de la cooperativa. Auténtico, lento y memorable.
             </p>
           </div>
-          <div className="grid md:grid-cols-3 gap-6">
-            {EXPERIENCIAS.map((e) => (
-              <div key={e.nombre} className="bg-forest-800/60 border border-forest-700/50 rounded-2xl p-8 hover:bg-forest-800 transition-colors">
-                <div className="text-5xl mb-5">{e.emoji}</div>
+          <div className={`grid gap-6 ${experiencias.length >= 3 ? "md:grid-cols-3" : experiencias.length === 2 ? "md:grid-cols-2 max-w-3xl mx-auto" : "max-w-md mx-auto"}`}>
+            {experiencias.map((e) => (
+              <div key={e.id} className="bg-forest-800/60 border border-forest-700/50 rounded-2xl p-8 hover:bg-forest-800 transition-colors">
+                <div className="text-5xl mb-5">{emojiExperiencia(e.nombre)}</div>
                 <h3 className="font-display text-xl text-cream-100 mb-3">{e.nombre}</h3>
-                <p className="text-cream-400 text-sm mb-5">{e.desc}</p>
+                <p className="text-cream-400 text-sm mb-5">{e.descripcion}</p>
                 <div className="flex items-center justify-between">
-                  <span className="text-honey-400 font-semibold">{formatCLP(e.precio)} / persona</span>
+                  <span className="text-honey-400 font-semibold">{formatCLP(e.precio_clp)} / persona</span>
                   <Link href="/reservar" className="text-cream-300 hover:text-honey-400 text-sm transition-colors">
                     Agregar →
                   </Link>
@@ -194,8 +158,10 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+      )}
 
       {/* ── PRODUCTOS ───────────────────────────────────── */}
+      {productos.length > 0 && (
       <section id="productos" className="py-20 bg-cream-100">
         <div className="max-w-6xl mx-auto px-4">
           <div className="text-center mb-14">
@@ -204,27 +170,17 @@ export default function HomePage() {
           </div>
           <div className="grid md:grid-cols-2 gap-8 items-center">
             <div className="relative h-72 overflow-hidden rounded-2xl shadow-lg">
-              <Image
-                src="https://images.unsplash.com/photo-1558618666-fcd25c85cd64?w=700&q=80"
-                alt="Miel artesanal Folilco"
-                fill
-                sizes="(max-width: 768px) 100vw, 50vw"
-                className="object-cover"
-              />
+              <FotoCatalogo src={fotoProductos} alt="Productos artesanales Folilco" fallback="🍯" className="object-cover" />
             </div>
             <div className="space-y-6">
-              {[
-                { nombre: "🍯 Miel artesanal 500g", precio: 9500, desc: "Miel de abeja melífera de bosque nativo. Sin aditivos, cosechada a mano." },
-                { nombre: "🫐 Mermelada de murta 220g", precio: 6500, desc: "Murta silvestre recolectada en temporada. Edición limitada." },
-                { nombre: "🌿 Pack bienvenida", precio: 18000, desc: "Miel + mermelada + hierbas medicinales del huerto." },
-              ].map((p) => (
-                <div key={p.nombre} className="flex gap-4 p-4 bg-white rounded-xl border border-cream-200">
+              {productos.map((p) => (
+                <div key={p.id} className="flex gap-4 p-4 bg-white rounded-xl border border-cream-200">
                   <div className="flex-1">
                     <div className="font-medium text-forest-900">{p.nombre}</div>
-                    <div className="text-sm text-forest-600 mt-1">{p.desc}</div>
+                    <div className="text-sm text-forest-600 mt-1">{p.descripcion}</div>
                   </div>
                   <div className="text-right flex-shrink-0">
-                    <div className="font-semibold text-honey-600">{formatCLP(p.precio)}</div>
+                    <div className="font-semibold text-honey-600">{formatCLP(p.precio_clp)}</div>
                     <div className="text-xs text-forest-500 mt-1">Agregar al reservar</div>
                   </div>
                 </div>
@@ -236,6 +192,7 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+      )}
 
       {/* ── NOSOTROS ────────────────────────────────────── */}
       <section id="nosotros" className="py-20 bg-cream-50">

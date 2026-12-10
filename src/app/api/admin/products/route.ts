@@ -5,6 +5,7 @@ import { requireAdmin } from "@/lib/auth";
 import { isSupabaseConfigured, allowDemoMode } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { randomBytes } from "crypto";
+import { revalidatePath } from "next/cache";
 
 const PUBLIC_SAFE_SELECT =
   "id, nombre, descripcion, tipo, precio_clp, capacidad, imagen_url, activo, duracion_noches, duracion_horas, stock_actual, stock_minimo, socio_responsable, created_at, updated_at";
@@ -132,6 +133,8 @@ export async function POST(req: NextRequest) {
   }
 
   logger.info("[admin/products] creado", { id: data?.id, tipo: d.tipo, nombre: d.nombre });
+  // La portada y el calendario leen este catálogo: refrescar al instante.
+  revalidatePath("/");
   return NextResponse.json(data, { status: 201 });
 }
 
@@ -180,6 +183,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: error.message || "Error al actualizar" }, { status: 500 });
   }
 
+  revalidatePath("/");
   return NextResponse.json(data);
 }
 
@@ -202,5 +206,6 @@ export async function DELETE(req: NextRequest) {
     .single();
 
   if (error) return NextResponse.json({ error: "Error al desactivar" }, { status: 500 });
+  revalidatePath("/");
   return NextResponse.json(data);
 }
